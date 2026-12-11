@@ -3,7 +3,7 @@
   "manifest_version": 1,
   "id": "community.er-x",
   "name": "ER X",
-  "version": "0.1.15",
+  "version": "0.1.18",
   "publisher": "community",
   "description": "数据库关系图工作台",
   "engines": {

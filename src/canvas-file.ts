@@ -8,9 +8,8 @@ import {
   type ViewState,
 } from "./domain.ts";
 
-export interface CanvasFile {
+interface CanvasView {
   database: string;
-  diagram: Diagram;
   state: ViewState;
   viewport: {
     left: number;
@@ -22,7 +21,16 @@ export interface CanvasFile {
   };
 }
 
+export interface CanvasFile extends CanvasView {
+  diagram: Diagram;
+}
+
+export interface LayoutFile extends CanvasView {
+  schema: string;
+}
+
 const marker = "// ER X Canvas v1 ";
+const layoutFormat = "er-x-layout-v1";
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -65,12 +73,58 @@ export function parseCanvasFile(text: string): CanvasFile | undefined {
     !Array.isArray(value.diagram.tables) ||
     !value.diagram.tables.every(isTable) ||
     !Array.isArray(value.diagram.relations) ||
-    !value.diagram.relations.every(isRelation) ||
-    !record(value.viewport)
+    !value.diagram.relations.every(isRelation)
   )
     throw new Error("无效的 ER X 画布快照");
-  const { left, top, outlineWidth, outlineTop, search, searchScope } =
-    value.viewport;
+  return {
+    database: value.database,
+    diagram: {
+      tables: value.diagram.tables,
+      relations: value.diagram.relations,
+    },
+    state: parseState(value.state),
+    viewport: parseViewport(value.viewport),
+  };
+}
+
+export function serializeLayoutFile({
+  database,
+  schema,
+  state,
+  viewport,
+}: LayoutFile): string {
+  return (
+    JSON.stringify(
+      { format: layoutFormat, database, schema, state, viewport },
+      null,
+      2,
+    ) + "\n"
+  );
+}
+
+export function parseLayoutFile(value: unknown): LayoutFile | undefined {
+  if (
+    !record(value) ||
+    typeof value.format !== "string" ||
+    !value.format.startsWith("er-x-layout-")
+  )
+    return;
+  if (value.format !== layoutFormat)
+    throw new Error("不支持的 ER X 画布布局版本");
+  if (typeof value.database !== "string" || typeof value.schema !== "string") {
+    throw new Error("无效的 ER X 画布布局");
+  }
+  return {
+    database: value.database,
+    schema: value.schema,
+    state: parseState(value.state),
+    viewport: parseViewport(value.viewport),
+  };
+}
+
+function parseViewport(value: unknown): CanvasView["viewport"] {
+  if (!record(value)) throw new Error("无效的画布视口");
+  const { left, top, outlineWidth, outlineTop, search, searchScope } = value;
   const isCoordinate = (n: unknown): n is number =>
     typeof n === "number" && Number.isFinite(n) && n >= 0;
   if (
@@ -85,15 +139,7 @@ export function parseCanvasFile(text: string): CanvasFile | undefined {
   ) {
     throw new Error("无效的画布视口");
   }
-  return {
-    database: value.database,
-    diagram: {
-      tables: value.diagram.tables,
-      relations: value.diagram.relations,
-    },
-    state: parseState(value.state),
-    viewport: { left, top, outlineWidth, outlineTop, search, searchScope },
-  };
+  return { left, top, outlineWidth, outlineTop, search, searchScope };
 }
 
 function identifier(name: string, used: Set<string>): string {

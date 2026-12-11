@@ -21,8 +21,16 @@ const GAP = 24;
 const PAD = 24;
 const ALIGNMENT_DISTANCE = 8;
 const GUIDE_DURATION = 2000;
-const axes = ["x", "y"] as const;
+const axes = ["x", "y", "centerX", "centerY"] as const;
 type Axis = (typeof axes)[number];
+const coordinateFor = (card: Card, axis: Axis) =>
+  axis === "x"
+    ? card.x
+    : axis === "y"
+      ? card.y
+      : axis === "centerX"
+        ? card.x + CARD_WIDTH / 2
+        : card.y + card.height / 2;
 
 export interface CanvasOptions {
   diagram: Diagram;
@@ -512,12 +520,14 @@ export function renderCanvas(
       delete guides[axis];
     }
     function updateGuide(axis: Axis) {
+      const positionAxis = axis.endsWith("X") || axis === "x" ? "x" : "y";
+      const coordinate = coordinateFor(card, axis);
       let nearest: Card | undefined;
       let bestDistance = Infinity;
       for (const other of layout.cards) {
         if (other === card) continue;
-        if (other[axis] > MAX_POSITION) continue;
-        const distance = Math.abs(card[axis] - other[axis]);
+        if (other[positionAxis] > MAX_POSITION) continue;
+        const distance = Math.abs(coordinate - coordinateFor(other, axis));
         if (distance <= ALIGNMENT_DISTANCE && distance < bestDistance) {
           nearest = other;
           bestDistance = distance;
@@ -527,14 +537,14 @@ export function renderCanvas(
         clearGuide(axis);
         return;
       }
-      const coordinate = nearest[axis];
+      const guideCoordinate = coordinateFor(nearest, axis);
       let guide = guides[axis];
-      if (guide?.coordinate !== coordinate) {
+      if (guide?.coordinate !== guideCoordinate) {
         clearGuide(axis);
         const line = svg("line");
         alignmentLayer.append(line);
         guide = guides[axis] = {
-          coordinate,
+          coordinate: guideCoordinate,
           reference: nearest,
           line,
           expires: performance.now() + GUIDE_DURATION,
@@ -542,17 +552,17 @@ export function renderCanvas(
         };
       }
       guide.reference = nearest;
-      const vertical = axis === "x";
+      const vertical = positionAxis === "x";
       const start = vertical
         ? Math.min(nearest.y, card.y)
         : Math.min(nearest.x, card.x);
       const end = vertical
         ? Math.max(nearest.y + nearest.height, card.y + card.height)
         : Math.max(nearest.x, card.x) + CARD_WIDTH;
-      guide.line.setAttribute("x1", String(vertical ? coordinate : start));
-      guide.line.setAttribute("x2", String(vertical ? coordinate : end));
-      guide.line.setAttribute("y1", String(vertical ? start : coordinate));
-      guide.line.setAttribute("y2", String(vertical ? end : coordinate));
+      guide.line.setAttribute("x1", String(vertical ? guideCoordinate : start));
+      guide.line.setAttribute("x2", String(vertical ? guideCoordinate : end));
+      guide.line.setAttribute("y1", String(vertical ? start : guideCoordinate));
+      guide.line.setAttribute("y2", String(vertical ? end : guideCoordinate));
     }
     let drag:
       | { id: number; offset: Position; origin: Position; moved: boolean }
@@ -611,20 +621,44 @@ export function renderCanvas(
       const position = positionAt(event, offset);
       const now = performance.now();
       const alignedPositions: [string, Position][] = [];
+      const nearest: Partial<
+        Record<"x" | "y", { distance: number; value: number; reference: Card }>
+      > = {};
       for (const axis of axes) {
         const guide = guides[axis];
+        const positionAxis = axis.endsWith("X") || axis === "x" ? "x" : "y";
+        const offset =
+          axis === "centerX"
+            ? CARD_WIDTH / 2
+            : axis === "centerY"
+              ? card.height / 2
+              : 0;
+        const distance = guide
+          ? Math.abs(guide.coordinate - (position[positionAxis] + offset))
+          : Infinity;
+        const candidate = nearest[positionAxis];
         if (
           guide &&
           guide.expires > now &&
-          Math.abs(guide.coordinate - position[axis]) <= ALIGNMENT_DISTANCE
+          distance <= ALIGNMENT_DISTANCE &&
+          (!candidate || distance < candidate.distance)
         ) {
-          position[axis] = guide.coordinate;
-          const { table, x, y } = guide.reference;
-          if (x <= MAX_POSITION && y <= MAX_POSITION) {
-            alignedPositions.push([table.id, { x, y }]);
-          }
+          nearest[positionAxis] = {
+            distance,
+            value: guide.coordinate - offset,
+            reference: guide.reference,
+          };
         }
         clearGuide(axis);
+      }
+      for (const [axis, alignment] of Object.entries(nearest) as [
+        "x" | "y",
+        NonNullable<typeof nearest.x>,
+      ][]) {
+        position[axis] = alignment.value;
+        const { table, x, y } = alignment.reference;
+        if (x <= MAX_POSITION && y <= MAX_POSITION)
+          alignedPositions.push([table.id, { x, y }]);
       }
       node.classList.remove("dragging");
       if (moved)

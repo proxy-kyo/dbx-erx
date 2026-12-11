@@ -25,7 +25,12 @@ import {
   organizedTablePositions,
   renderCanvas,
 } from "./canvas.ts";
-import { parseCanvasFile, serializeCanvasFile } from "./canvas-file.ts";
+import {
+  parseCanvasFile,
+  parseLayoutFile,
+  serializeCanvasFile,
+  serializeLayoutFile,
+} from "./canvas-file.ts";
 import "./style.css";
 
 interface Host extends QueryHost {
@@ -62,7 +67,11 @@ app.innerHTML = `
   <div class="splitter" id="splitter" role="separator" aria-label="调整选择栏宽度" aria-orientation="vertical" aria-controls="outline" tabindex="0"></div>
   <section class="canvas-panel" aria-label="画布栏"><div class="canvas" id="canvas"></div></section></div>
 <div class="status" role="status" id="status"></div>
-<dialog id="state-dialog" aria-labelledby="dialog-title"><h2 id="dialog-title"></h2><p id="dialog-help"></p><textarea id="json" aria-label="画布文件内容" spellcheck="false"></textarea><input type="file" accept=".dbml,.json" id="file" aria-label="选择画布文件" hidden><p id="dialog-error" role="alert"></p><footer><button id="close">关闭</button><button id="copy">复制 DBML</button><button id="download">保存 DBML</button><button id="apply">引入</button></footer></dialog>
+<dialog id="state-dialog" aria-labelledby="dialog-title"><h2 id="dialog-title"></h2><p id="dialog-help"></p>
+<p id="export-options"><label><input type="checkbox" id="layout-only"> 仅保存布局</label></p>
+<textarea id="json" aria-label="画布文件内容" spellcheck="false"></textarea><input type="file" accept=".dbml,.json" id="file" aria-label="选择画布文件" hidden>
+<p id="recent-export-row"><label for="recent-export">最近导出文件</label> <select id="recent-export"></select></p>
+<p id="dialog-error" role="alert"></p><footer><button id="close">关闭</button><button id="copy">复制内容</button><button id="download">保存文件</button><button id="apply">引入</button></footer></dialog>
 <dialog id="database-dialog" aria-labelledby="database-title"><h2 id="database-title">管理库</h2><ul id="imported-databases" aria-label="已导入的数据库"></ul><form id="database-form">
   <div id="database-entry"><label for="database-name">数据库名</label><input id="database-name" type="text" required autocomplete="off" spellcheck="false"></div>
   <p id="database-error" role="alert"></p><footer><button id="database-close" type="button">关闭</button><button id="database-apply">导入</button></footer>
@@ -98,6 +107,9 @@ const databaseClose = get<HTMLButtonElement>("database-close");
 const importedDatabasesList = get("imported-databases");
 const dialog = get<HTMLDialogElement>("state-dialog"),
   json = get<HTMLTextAreaElement>("json");
+const layoutOnly = get<HTMLInputElement>("layout-only");
+const recentExport = get<HTMLSelectElement>("recent-export");
+const recentExportKey = "er-x:recent-exports";
 const file = get<HTMLInputElement>("file"),
   apply = get<HTMLButtonElement>("apply"),
   close = get<HTMLButtonElement>("close"),
@@ -116,6 +128,9 @@ const undoHistory: CanvasEdit[] = [];
 const redoHistory: CanvasEdit[] = [];
 let diagram = baseDiagram;
 let snapshotDatabase: string | undefined;
+let liveLayout = false;
+let recentExports: string[] = [];
+let recentExportsReady: Promise<void> | undefined;
 let liveSidebar = { width: "", search: "", scope: "all" };
 let generation = 0;
 let loading = false;
@@ -156,10 +171,11 @@ function persist() {
         setStatus("状态保存失败：" + String(error), true);
     });
 }
+function liveDatabase() {
+  return context.database ?? context.name ?? context.schema ?? "";
+}
 function currentDatabase() {
-  return (
-    snapshotDatabase ?? context.database ?? context.name ?? context.schema ?? ""
-  );
+  return snapshotDatabase ?? liveDatabase();
 }
 function tableLevels() {
   return new Map(Object.entries(state.tableLevels ?? {}));
@@ -444,6 +460,7 @@ async function open(next: HostContext) {
     tableSearch.value = liveSidebar.search;
     searchScope.value = liveSidebar.scope;
     snapshotDatabase = undefined;
+    liveLayout = false;
   }
   baseDiagram = { tables: [], relations: [] };
   importedDiagrams = new Map();
@@ -507,47 +524,95 @@ async function open(next: HostContext) {
     setStatus(String(error), true);
   }
 }
+function exportExtension() {
+  return layoutOnly.checked ? "json" : "dbml";
+}
+function renderRecentExports() {
+  const suffix = "." + exportExtension();
+  recentExport.replaceChildren(new Option("新文件", ""));
+  for (const path of recentExports) {
+    if (path.toLowerCase().endsWith(suffix))
+      recentExport.add(new Option(path, path));
+  }
+  recentExport.disabled = recentExport.options.length === 1;
+}
+function renderExport() {
+  get("dialog-help").textContent = layoutOnly.checked
+    ? "保存为 JSON。在对应的数据库和 schema 中引入时重新读取字段和外键。"
+    : "保存包含表结构的 DBML 文件，或复制以下内容。";
+  const { placed } = partitionTables(diagram.tables, state.canvasTableIds);
+  const { cards } = layoutDiagram(
+    { tables: placed, relations: diagram.relations },
+    state,
+    tableLevels(),
+  );
+  const tablePositions = { ...state.tablePositions };
+  if (cards.every(({ x, y }) => x <= MAX_POSITION && y <= MAX_POSITION)) {
+    for (const { table, x, y } of cards) tablePositions[table.id] = { x, y };
+  }
+  const view = {
+    database: currentDatabase(),
+    state: { ...state, tablePositions },
+    viewport: {
+      left: canvas.scrollLeft,
+      top: canvas.scrollTop,
+      outlineWidth: outline.offsetWidth,
+      outlineTop: tableList.scrollTop,
+      search: tableSearch.value,
+      searchScope: currentSearchScope(),
+    },
+  };
+  json.value = layoutOnly.checked
+    ? serializeLayoutFile({ ...view, schema: context.schema ?? "" })
+    : serializeCanvasFile({
+        ...view,
+        diagram: {
+          tables: diagram.tables,
+          relations: [baseDiagram, ...importedDiagrams.values()].flatMap(
+            (catalog) => catalog.relations,
+          ),
+        },
+      });
+  renderRecentExports();
+}
+layoutOnly.onchange = renderExport;
 function showDialog(mode: "export" | "import") {
   const exporting = mode === "export";
   get("dialog-title").textContent = exporting ? "保存画布" : "引入画布";
-  get("dialog-help").textContent = exporting
-    ? "保存 DBML 文件，或复制以下内容保存为 .dbml。"
-    : "选择 ER X 保存的 DBML 文件或粘贴其内容。也支持旧版状态 JSON。";
   get("dialog-error").textContent = "";
-  json.value = "";
-  if (exporting) {
-    const { placed } = partitionTables(diagram.tables, state.canvasTableIds);
-    const { cards } = layoutDiagram(
-      { tables: placed, relations: diagram.relations },
-      state,
-      tableLevels(),
-    );
-    const tablePositions = { ...state.tablePositions };
-    if (cards.every(({ x, y }) => x <= MAX_POSITION && y <= MAX_POSITION)) {
-      for (const { table, x, y } of cards) tablePositions[table.id] = { x, y };
-    }
-    json.value = serializeCanvasFile({
-      database: currentDatabase(),
-      diagram: {
-        tables: diagram.tables,
-        relations: [baseDiagram, ...importedDiagrams.values()].flatMap(
-          (catalog) => catalog.relations,
-        ),
-      },
-      state: { ...state, tablePositions },
-      viewport: {
-        left: canvas.scrollLeft,
-        top: canvas.scrollTop,
-        outlineWidth: outline.offsetWidth,
-        outlineTop: tableList.scrollTop,
-        search: tableSearch.value,
-        searchScope: currentSearchScope(),
-      },
-    });
-  }
+  get("export-options").hidden =
+    !exporting ||
+    (!key && !liveLayout) ||
+    (snapshotDatabase !== undefined && !liveLayout);
+  layoutOnly.checked = exporting && liveLayout;
   json.readOnly = apply.hidden = file.hidden = exporting;
   download.hidden = !exporting || !host?.saveFile;
+  get("recent-export-row").hidden = download.hidden;
   copy.hidden = !exporting || !host?.copy;
+  if (exporting) {
+    renderExport();
+    if (host?.saveFile && !recentExportsReady) {
+      recentExportsReady = host.storage
+        .get(recentExportKey)
+        .then((value) => {
+          if (Array.isArray(value))
+            recentExports = value
+              .filter(
+                (path): path is string =>
+                  typeof path === "string" && path.length > 0,
+              )
+              .slice(0, 5);
+          if (dialog.open && json.readOnly) renderRecentExports();
+        })
+        .catch(() => {
+          recentExportsReady = undefined;
+        });
+    }
+  } else {
+    get("dialog-help").textContent =
+      "选择 ER X 保存的 DBML 或 JSON 文件，也可以粘贴文件内容。";
+    json.value = "";
+  }
   file.value = "";
   dialog.showModal();
   json.focus();
@@ -556,28 +621,58 @@ function showDialog(mode: "export" | "import") {
 download.onclick = async () => {
   if (!host?.saveFile) return;
   const token = generation;
-  download.disabled = true;
+  const extension = exportExtension();
+  const fileName =
+    recentExport.value.split(/[\\/]/).pop() || `er-x-canvas.${extension}`;
+  download.disabled =
+    close.disabled =
+    layoutOnly.disabled =
+    recentExport.disabled =
+      true;
   get("dialog-error").textContent = "";
   try {
     const saved = await host.saveFile(
-      { fileName: "er-x-canvas.dbml", contentType: "text/plain;charset=utf-8" },
+      {
+        fileName,
+        contentType:
+          extension === "json"
+            ? "application/json"
+            : "text/plain;charset=utf-8",
+      },
       new TextEncoder().encode(json.value),
     );
-    if (saved && token === generation) {
-      dialog.close();
-      setStatus("已保存画布：" + saved.path);
+    if (saved) {
+      await recentExportsReady;
+      recentExports = [
+        saved.path,
+        ...recentExports.filter((path) => path !== saved.path),
+      ].slice(0, 5);
+      if (token === generation) {
+        dialog.close();
+        setStatus("已保存画布：" + saved.path);
+      }
+      try {
+        await host.storage.set(recentExportKey, recentExports);
+      } catch {
+        if (token === generation)
+          setStatus(
+            "已保存画布：" + saved.path + "。无法持久保存最近导出记录。",
+            true,
+          );
+      }
     }
   } catch (error) {
     if (token === generation && dialog.open)
       get("dialog-error").textContent = String(error);
   } finally {
-    download.disabled = false;
+    download.disabled = close.disabled = layoutOnly.disabled = false;
+    recentExport.disabled = recentExport.options.length === 1;
   }
 };
 copy.onclick = async () => {
   try {
     await host?.copy?.(json.value);
-    setStatus("已复制 DBML");
+    setStatus("已复制画布文件内容");
   } catch (error) {
     get("dialog-error").textContent = String(error);
   }
@@ -604,7 +699,50 @@ apply.onclick = async () => {
   apply.disabled = close.disabled = file.disabled = true;
   try {
     const snapshot = parseCanvasFile(json.value);
-    if (snapshot) {
+    const raw = snapshot ? undefined : JSON.parse(json.value);
+    const layout = parseLayoutFile(raw);
+    const view = snapshot ?? layout;
+    if (view) {
+      let base: Diagram = { tables: [], relations: [] };
+      const catalogs = new Map<string, Diagram>();
+      if (layout) {
+        if (
+          !host ||
+          !key ||
+          layout.database !== liveDatabase() ||
+          layout.schema !== (context.schema ?? "")
+        ) {
+          throw new Error("请从布局对应的数据库和 schema 打开 ER X 后再引入");
+        }
+        const source = context;
+        base = await loadDiagram(host, source);
+        if (token !== generation || !dialog.open) return;
+        for (const name of layout.state.importedDatabases ?? []) {
+          if (name === source.database)
+            throw new Error("导入库与默认库同名：" + name);
+          catalogs.set(name, await loadDiagram(host, source, name));
+          if (token !== generation || !dialog.open) return;
+        }
+      } else if (snapshot) {
+        const catalogByTable = new Map<string, Diagram>();
+        for (const table of snapshot.diagram.tables) {
+          let catalog = base;
+          if (table.database) {
+            catalog = catalogs.get(table.database) ?? {
+              tables: [],
+              relations: [],
+            };
+            catalogs.set(table.database, catalog);
+          }
+          catalog.tables.push(table);
+          catalogByTable.set(table.id, catalog);
+        }
+        for (const relation of snapshot.diagram.relations) {
+          (catalogByTable.get(relation.sourceTable) ?? base).relations.push(
+            relation,
+          );
+        }
+      }
       if (snapshotDatabase === undefined) {
         liveSidebar = {
           width: workspace.style.getPropertyValue("--outline-width"),
@@ -612,43 +750,26 @@ apply.onclick = async () => {
           scope: searchScope.value,
         };
       }
-      snapshotDatabase = snapshot.database;
+      snapshotDatabase = view.database;
+      liveLayout = Boolean(layout);
       clearHistory();
-      baseDiagram = { tables: [], relations: [] };
-      importedDiagrams = new Map();
-      const catalogByTable = new Map<string, Diagram>();
-      for (const table of snapshot.diagram.tables) {
-        let catalog = baseDiagram;
-        if (table.database) {
-          catalog = importedDiagrams.get(table.database) ?? {
-            tables: [],
-            relations: [],
-          };
-          importedDiagrams.set(table.database, catalog);
-        }
-        catalog.tables.push(table);
-        catalogByTable.set(table.id, catalog);
-      }
-      for (const relation of snapshot.diagram.relations) {
-        (
-          catalogByTable.get(relation.sourceTable) ?? baseDiagram
-        ).relations.push(relation);
-      }
-      state = snapshot.state;
+      baseDiagram = base;
+      importedDiagrams = catalogs;
+      state = layout ? retainCanvasTables(view.state) : view.state;
       updateDiagram();
-      resizeOutline(snapshot.viewport.outlineWidth);
-      tableSearch.value = snapshot.viewport.search;
-      searchScope.value = snapshot.viewport.searchScope;
+      resizeOutline(view.viewport.outlineWidth);
+      tableSearch.value = view.viewport.search;
+      searchScope.value = view.viewport.searchScope;
       render();
-      canvas.scrollTo(snapshot.viewport.left, snapshot.viewport.top);
-      tableList.scrollTop = snapshot.viewport.outlineTop;
+      canvas.scrollTo(view.viewport.left, view.viewport.top);
+      tableList.scrollTop = view.viewport.outlineTop;
       dialog.close();
       setStatus("已引入保存的画布");
       return;
     }
     if (!host || !key || snapshotDatabase !== undefined)
       throw new Error("请在当前库的视图中引入旧版状态 JSON");
-    const imported = parseState(JSON.parse(json.value));
+    const imported = parseState(raw);
     const catalogs = new Map<string, Diagram>();
     for (const name of imported.importedDatabases ?? []) {
       if (name === context.database)

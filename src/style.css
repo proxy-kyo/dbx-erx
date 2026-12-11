@@ -85,11 +85,9 @@ textarea:focus-visible {
 .workspace {
   min-height: 0;
   display: grid;
-  grid-template-columns: clamp(
-      min(150px, 40%),
-      var(--outline-width, 250px),
-      60%
-    ) 8px minmax(0, 1fr);
+  grid-template-columns:
+    clamp(min(150px, 40%), var(--outline-width, 250px), 60%)
+    8px minmax(0, 1fr);
   flex: 1;
 }
 .outline {
@@ -273,6 +271,9 @@ textarea:focus-visible {
 .table-card.selected {
   outline: 2px solid var(--accent);
 }
+.table-card.dragging {
+  z-index: 2;
+}
 .table-card.related {
   outline-color: var(--accent);
 }
@@ -410,6 +411,9 @@ dialog textarea {
   border: 1px solid var(--line);
   padding: 10px;
   font-family: monospace;
+}
+#recent-export {
+  max-width: 100%;
 }
 dialog footer {
   display: flex;

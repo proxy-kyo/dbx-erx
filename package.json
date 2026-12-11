@@ -1,6 +1,6 @@
 {
   "name": "dbx-plugin-er-x",
-  "version": "0.1.15",
+  "version": "0.1.18",
   "description": "",
   "scripts": {
     "test": "node --test tests/*.test.ts",

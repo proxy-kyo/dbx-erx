@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseCanvasFile, serializeCanvasFile } from "../src/canvas-file.ts";
+import {
+  parseCanvasFile,
+  parseLayoutFile,
+  serializeCanvasFile,
+  serializeLayoutFile,
+} from "../src/canvas-file.ts";
 import { layoutDiagram } from "../src/canvas.ts";
 import {
   addManualRelation,
@@ -151,4 +156,29 @@ test("canvas file parser distinguishes legacy JSON and validates snapshot payloa
       ),
     /视口/,
   );
+});
+
+test("layout files preserve view state without embedding table or column catalogs", () => {
+  const state = {
+    ...defaultState(),
+    canvasTableIds: [target.id, source.id],
+    manualRelations: [addManualRelation(diagram, from, to)!],
+  };
+  const layout = {
+    database: "app",
+    schema: "public",
+    state,
+    viewport: {
+      left: 8,
+      top: 120,
+      outlineWidth: 312,
+      outlineTop: 20,
+      search: "table",
+      searchScope: "table" as const,
+    },
+  };
+  const serialized = serializeLayoutFile(layout);
+  assert.doesNotMatch(serialized, /"columns"|"comment"|"type"/);
+  assert.deepEqual(parseLayoutFile(JSON.parse(serialized)), layout);
+  assert.throws(() => parseLayoutFile({ format: "er-x-layout-v2" }), /版本/);
 });
