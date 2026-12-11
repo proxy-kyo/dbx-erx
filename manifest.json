@@ -1,0 +1,47 @@
+{
+  "$schema": "https://raw.githubusercontent.com/t8y2/dbx/main/plugins/manifest.schema.json",
+  "manifest_version": 1,
+  "id": "community.er-x",
+  "name": "ER X",
+  "version": "0.1.15",
+  "publisher": "community",
+  "description": "数据库关系图工作台",
+  "engines": {
+    "dbx": ">=0.6.79-beta.20261209.1",
+    "host_api": "^1.4"
+  },
+  "permissions": ["host.data:read", "host.storage"],
+  "entrypoints": {
+    "ui": {
+      "root": "ui",
+      "entry": "ui/index.html"
+    }
+  },
+  "contributions": [
+    {
+      "type": "workbench",
+      "id": "community.er-x.workbench",
+      "label": "ER X"
+    },
+    {
+      "type": "context-menu",
+      "id": "community.er-x.connection",
+      "label": "ER X",
+      "menu": "connection",
+      "action": {
+        "type": "open-workbench",
+        "workbench": "community.er-x.workbench"
+      }
+    },
+    {
+      "type": "context-menu",
+      "id": "community.er-x.table",
+      "label": "ER X",
+      "menu": "table",
+      "action": {
+        "type": "open-workbench",
+        "workbench": "community.er-x.workbench"
+      }
+    }
+  ]
+}
